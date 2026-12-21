@@ -20,3 +20,11 @@ class ModelOutputError(Exception):
     def __init__(self, detail: str):
         super().__init__(detail)
         self.detail = detail
+
+
+class ModelUnavailableError(Exception):
+    """Nenhuma resposta do modelo: destinos esgotados, tempo esgotado, limite ou orçamento."""
+
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.detail = detail

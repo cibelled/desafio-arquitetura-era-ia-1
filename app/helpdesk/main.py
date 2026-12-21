@@ -5,14 +5,20 @@ from fastapi.responses import JSONResponse
 
 from . import classification, extraction, report, suggestion
 from .adapters.gateway import GatewayLanguageModel
-from .ports import ModelOutputError
+from .ports import ModelOutputError, ModelUnavailableError
 from .schemas import (Classification, OrderData, PeriodInput, ReplySuggestion, TicketInput,
                       TopicsReport)
 from .tickets import JsonlTicketSource
 
 # Ponto de composição: único lugar que lê o ambiente e conhece as implementações.
-# Abaixo dos 30 s da borda e acima da chamada mais longa (sugestão, ~16 s).
-GATEWAY_TIMEOUT_S = 25.0
+# Timeout do cliente por capacidade (cálculo em docs/evidence/resilience.md): acima do
+# pior caso do gateway onde ele cabe, e sempre abaixo dos 30 s da borda.
+GATEWAY_TIMEOUTS_S = {
+    classification.CAPABILITY: 14.0,  # pior caso do gateway: 12,7 s
+    extraction.CAPABILITY: 14.0,      # pior caso do gateway: 11,5 s
+    suggestion.CAPABILITY: 27.0,      # sem streaming, o pior caso não cabe na borda (Etapa 6)
+    report.CAPABILITY: 27.0,          # por lote
+}
 MAX_OUTPUT_TOKENS = 2000
 TICKETS_FILE = "/data/tickets.jsonl"
 TICKETS_PER_CALL = 150
@@ -22,7 +28,7 @@ app = FastAPI(title="Helpdesk")
 language_model = GatewayLanguageModel(
     base_url=os.environ["GATEWAY_URL"],
     api_key=os.environ["GATEWAY_KEY"],
-    timeout_s=GATEWAY_TIMEOUT_S,
+    timeouts_s=GATEWAY_TIMEOUTS_S,
     max_output_tokens=MAX_OUTPUT_TOKENS,
 )
 ticket_source = JsonlTicketSource(TICKETS_FILE)
@@ -31,6 +37,11 @@ ticket_source = JsonlTicketSource(TICKETS_FILE)
 @app.exception_handler(ModelOutputError)
 def model_output_error(request: Request, error: ModelOutputError) -> JSONResponse:
     return JSONResponse(status_code=502, content={"detail": error.detail})
+
+
+@app.exception_handler(ModelUnavailableError)
+def model_unavailable_error(request: Request, error: ModelUnavailableError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": error.detail})
 
 
 @app.get("/health")

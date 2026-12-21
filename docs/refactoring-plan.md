@@ -179,6 +179,12 @@ Estado intermediário combinado (encerrado na Etapa 4, commit `ba5df97`): enquan
   - Handler genérico de `ValueError` → `422`: `json.JSONDecodeError` é subclasse de `ValueError`, então uma resposta malformada do modelo deixaria de ser `500` e viraria `422`. Muda comportamento.
 - Custo aceito: chamado fora da rota, `report.topics` com período invertido devolve relatório vazio em vez de erro. Hoje a rota é o único chamador.
 
+**R5. Etapa 5: uma exceção nova em `ports`, `ModelUnavailableError(detail)`.**
+
+- Motivo estrutural: a falha do gateway (destinos esgotados, tempo esgotado, limite ou orçamento da chave) precisa atravessar a porta sem que as features ou o `main` conheçam o SDK `openai`. É o segundo erro do contrato do `LanguageModel`: o `ModelOutputError` é "respondeu fora do contrato"; este é "não respondeu". O adaptador traduz, o `main` mapeia para `503 {"detail": ...}`.
+- Uma exceção só, com `detail`, para as cinco causas (R2: nada de uma exceção por caso). Exceções separadas para limite e orçamento só se justificariam com status HTTP diferentes, e a decisão foi `503` para todas: o limite é da chave da aplicação, compartilhada, e nenhum cliente individual passou do limite dele (`docs/evidence/resilience.md`, seção 4).
+- Efeito previsto pela R2 e medido (`python metrics/measure.py app/helpdesk --name etapa5`, não versionado): `ports` com 2 Protocols e 2 exceções, **A = 0,5, D = 0,5, I = 0**, na fronteira e fora da zona de dor (A < 0,5). Demais componentes iguais à `v2-decoupled`. **Uma terceira exceção poria `ports` na zona**: daqui em diante, um novo erro de contrato reaproveita uma das duas com `detail` próprio, ou a decisão é revista aqui.
+
 **Lista de estáveis por natureza (revisada)**: só `schemas`. `config` sai da lista de candidatos (R1); `ports` não deve precisar (R2); adaptador e features não podem.
 
 **Números esperados ao fim da migração (revisados)**:
