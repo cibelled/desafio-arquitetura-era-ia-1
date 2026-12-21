@@ -39,7 +39,7 @@ def suggest_reply(ticket: TicketInput) -> ReplySuggestion:
 
 @app.post("/tickets/extraction")
 def extract_order_data(ticket: TicketInput) -> OrderData:
-    return extraction.extract(ticket)
+    return extraction.extract(ticket, language_model)
 
 
 @app.post("/reports/topics")

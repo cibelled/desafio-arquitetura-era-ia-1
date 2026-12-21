@@ -11,9 +11,7 @@ ANTHROPIC_API_KEY = os.environ["FAKE_ANTHROPIC_KEY"]
 OPENAI_BASE_URL = "http://provider-fake:8090/openai/v1"
 ANTHROPIC_BASE_URL = "http://provider-fake:8090/anthropic"
 
-# A extração roda na OpenAI; o relatório, na Anthropic.
-# Classificação e sugestão já passam pelo gateway.
-EXTRACTION_MODEL = "gpt-fake-large"
+# O relatório roda na Anthropic; as demais features já passam pelo gateway.
 REPORT_MODEL = "claude-fake-large"
 
 MAX_OUTPUT_TOKENS = 2000
