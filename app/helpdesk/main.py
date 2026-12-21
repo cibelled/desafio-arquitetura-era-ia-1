@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from . import classification, config, extraction, report, suggestion
@@ -6,6 +6,7 @@ from .adapters.gateway import GatewayLanguageModel
 from .ports import ModelOutputError
 from .schemas import (Classification, OrderData, PeriodInput, ReplySuggestion, TicketInput,
                       TopicsReport)
+from .tickets import JsonlTicketSource
 
 app = FastAPI(title="Helpdesk")
 
@@ -15,6 +16,7 @@ language_model = GatewayLanguageModel(
     timeout_s=config.GATEWAY_TIMEOUT_S,
     max_output_tokens=config.MAX_OUTPUT_TOKENS,
 )
+ticket_source = JsonlTicketSource(config.TICKETS_FILE)
 
 
 @app.exception_handler(ModelOutputError)
@@ -44,4 +46,7 @@ def extract_order_data(ticket: TicketInput) -> OrderData:
 
 @app.post("/reports/topics")
 def topics_report(period: PeriodInput) -> TopicsReport:
-    return report.topics(period)
+    # Validação da entrada da rota, como as do pydantic: não chega ao relatório.
+    if period.start > period.end:
+        raise HTTPException(status_code=422, detail="A data inicial é posterior à data final")
+    return report.topics(period, language_model, ticket_source, config.TICKETS_PER_CALL)
