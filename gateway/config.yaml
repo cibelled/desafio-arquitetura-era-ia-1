@@ -1,36 +1,110 @@
 # LiteLLM Proxy: capacidades lógicas da aplicação -> modelos físicos.
-# A aplicação só conhece os nomes em model_name. Trocar o modelo físico de uma
-# capacidade é mudar o litellm_params dela aqui e reiniciar só o serviço gateway.
+# A aplicação só conhece as quatro capacidades (ticket-classifier, order-extractor,
+# reply-writer, topic-summarizer). Trocar o modelo físico de uma capacidade é mudar o
+# destino dela aqui e reiniciar só o serviço gateway (docs/evidence/resilience.md, prova 1).
 #
-# Por enquanto cada capacidade aponta para o mesmo modelo large que a feature usava
-# na v1: a suíte de caracterização fixa as saídas, e um mini muda saídas
-# (docs/evidence/mini-vs-large.md). Fallback, retries, orçamento e limites: Etapa 5.
+# Cada capacidade tem até três destinos, cada um num grupo próprio:
+#   <capacidade>           primário
+#   <capacidade>-fallback  fallback técnico: modelo equivalente no outro provider
+#   <capacidade>-weak      modelo fraco (mini), só onde a saída dele é aceitável
+# Os grupos -fallback e -weak não estão na chave da aplicação: ela não consegue
+# chamá-los diretamente (403); o router chega neles pelos fallbacks abaixo.
+#
+# Timeout por destino, coerente com o orçamento de latência de cada feature
+# (cálculo em docs/evidence/resilience.md). Tentativas máximas por destino: 2 no
+# primário (1 retry só para 500/503/429; timeout não repete), 1 no fallback e no fraco.
+
+# Modelos físicos, com o preço do provider-fake/README.md em US$ por token.
+# Sem preço declarado o custo é zero e nenhum orçamento estoura.
+x-models:
+  gpt-large: &gpt-large
+    model: openai/gpt-fake-large
+    api_base: http://provider-fake:8090/openai/v1
+    api_key: os.environ/FAKE_OPENAI_KEY
+    input_cost_per_token: 0.0000025      # US$ 2,50 / 1M
+    output_cost_per_token: 0.00001       # US$ 10,00 / 1M
+  gpt-mini: &gpt-mini
+    model: openai/gpt-fake-mini
+    api_base: http://provider-fake:8090/openai/v1
+    api_key: os.environ/FAKE_OPENAI_KEY
+    input_cost_per_token: 0.00000015     # US$ 0,15 / 1M
+    output_cost_per_token: 0.0000006     # US$ 0,60 / 1M
+  claude-large: &claude-large
+    model: anthropic/claude-fake-large
+    api_base: http://provider-fake:8090/anthropic
+    api_key: os.environ/FAKE_ANTHROPIC_KEY
+    input_cost_per_token: 0.000003       # US$ 3,00 / 1M
+    output_cost_per_token: 0.000015      # US$ 15,00 / 1M
+  claude-mini: &claude-mini
+    model: anthropic/claude-fake-mini
+    api_base: http://provider-fake:8090/anthropic
+    api_key: os.environ/FAKE_ANTHROPIC_KEY
+    input_cost_per_token: 0.0000008      # US$ 0,80 / 1M
+    output_cost_per_token: 0.000004      # US$ 4,00 / 1M
 
 model_list:
-  - model_name: ticket-classifier          # F1 classificação
-    litellm_params:
-      model: openai/gpt-fake-large
-      api_base: http://provider-fake:8090/openai/v1
-      api_key: os.environ/FAKE_OPENAI_KEY
+  # F1 classificação: ~1,1 s no large, ~0,6 s no mini.
+  - model_name: ticket-classifier
+    litellm_params: {<<: *gpt-large, timeout: 2.0}
+  - model_name: ticket-classifier-fallback
+    litellm_params: {<<: *claude-large, timeout: 2.0}
+  - model_name: ticket-classifier-weak
+    litellm_params: {<<: *gpt-mini, timeout: 1.2}
 
-  - model_name: order-extractor            # F4 extração
-    litellm_params:
-      model: openai/gpt-fake-large
-      api_base: http://provider-fake:8090/openai/v1
-      api_key: os.environ/FAKE_OPENAI_KEY
+  # F4 extração: ~1,1 s no large. Sem modelo fraco: o mini troca nota fiscal por
+  # pedido e a F4 alimenta uma automação sem revisão humana (falha explícita).
+  - model_name: order-extractor
+    litellm_params: {<<: *gpt-large, timeout: 2.0}
+  - model_name: order-extractor-fallback
+    litellm_params: {<<: *claude-large, timeout: 2.0}
 
-  - model_name: reply-writer               # F2 sugestão de resposta
-    litellm_params:
-      model: anthropic/claude-fake-large
-      api_base: http://provider-fake:8090/anthropic
-      api_key: os.environ/FAKE_ANTHROPIC_KEY
+  # F2 sugestão: ~16 s no large (saída longa, sem streaming até a Etapa 6), ~2,4 s no mini.
+  - model_name: reply-writer
+    litellm_params: {<<: *claude-large, timeout: 20}
+  - model_name: reply-writer-fallback
+    litellm_params: {<<: *gpt-large, timeout: 20}
+  - model_name: reply-writer-weak
+    litellm_params: {<<: *gpt-mini, timeout: 5}
 
-  - model_name: topic-summarizer           # F3 relatório de temas
-    litellm_params:
-      model: anthropic/claude-fake-large
-      api_base: http://provider-fake:8090/anthropic
-      api_key: os.environ/FAKE_ANTHROPIC_KEY
+  # F3 relatório: ~10 s por lote de 150 tickets no large, ~3 s no mini.
+  - model_name: topic-summarizer
+    litellm_params: {<<: *claude-large, timeout: 14}
+  - model_name: topic-summarizer-fallback
+    litellm_params: {<<: *gpt-large, timeout: 14}
+  - model_name: topic-summarizer-weak
+    litellm_params: {<<: *gpt-mini, timeout: 5}
+
+router_settings:
+  # Sem retry por padrão (vale para os grupos -fallback e -weak).
+  num_retries: 0
+  # No primário, 1 retry só para falhas transitórias que respondem rápido. Timeout não
+  # repete no mesmo destino: já consumiu a maior fatia do orçamento de latência e um
+  # destino travado tende a continuar travado; o próximo passo é trocar de destino.
+  # Backoff do LiteLLM: Retry-After do provider quando houver (429), senão 0,5 s * 2^n,
+  # sempre com até 0,75 s de jitter.
+  model_group_retry_policy:
+    ticket-classifier: &primary-retries
+      InternalServerErrorRetries: 1
+      ServiceUnavailableErrorRetries: 1
+      RateLimitErrorRetries: 1
+      TimeoutErrorRetries: 0
+      DefaultRetries: 0
+    order-extractor: *primary-retries
+    reply-writer: *primary-retries
+    topic-summarizer: *primary-retries
+  fallbacks:
+    - ticket-classifier: [ticket-classifier-fallback, ticket-classifier-weak]
+    - order-extractor: [order-extractor-fallback]
+    - reply-writer: [reply-writer-fallback, reply-writer-weak]
+    - topic-summarizer: [topic-summarizer-fallback, topic-summarizer-weak]
+  # Com um destino por grupo, cooldown só tiraria o primário de rota por alguns
+  # segundos, e o número de tentativas passaria a depender das requisições anteriores.
+  # O comportamento por requisição fica determinístico e é o que está declarado acima.
+  disable_cooldowns: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
+  # Padrão do LiteLLM, explícito: os fallbacks do router não exigem que a chave enxergue
+  # os grupos -fallback/-weak. Ligar isto faria o router pular todos os fallbacks da app.
+  enforce_fallback_model_access: false

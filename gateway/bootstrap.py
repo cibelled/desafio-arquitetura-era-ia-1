@@ -1,13 +1,15 @@
-"""Entrypoint do serviço gateway: sobe o LiteLLM Proxy e garante a chave virtual da aplicação.
+"""Entrypoint do serviço gateway: sobe o LiteLLM Proxy e garante as chaves virtuais.
 
 1. Inicia `litellm <args>` como processo filho (os args vêm do `command` do compose).
 2. Espera o proxy ficar pronto com o banco conectado (GET /health/readiness).
-3. Garante a chave virtual da aplicação (HELPDESK_APP_KEY), restrita às capacidades
-   lógicas de HELPDESK_APP_MODELS: cria com /key/generate se não existir, ou
-   reaplica a lista de modelos com /key/update se já existir. Reiniciar o gateway
-   não falha nem duplica a chave.
+3. Garante cada chave de KEYS_FILE (a da aplicação e as de demonstração de governança),
+   cujo valor vem da variável de ambiente `key_env`: cria com /key/generate se não
+   existir; se existir, manda para /key/update só os campos que divergem do arquivo.
+   Reenviar `budget_duration` recalcula o fim do período do orçamento, então um
+   reinício que reaplicasse tudo adiaria o reset do gasto para sempre. Reiniciar o
+   gateway não falha, não duplica chaves e não mexe no gasto acumulado.
 4. Grava READY_FILE, que o healthcheck do compose exige: o gateway só fica saudável
-   depois que a chave existe.
+   depois que as chaves existem.
 5. Fica esperando o filho e repassa SIGTERM/SIGINT para ele.
 
 Só biblioteca padrão (roda com o Python da própria imagem do LiteLLM).
@@ -24,6 +26,9 @@ import urllib.request
 
 BASE_URL = "http://127.0.0.1:4000"
 READY_FILE = "/tmp/helpdesk-key-ready"
+KEYS_FILE = "/gateway/keys.json"
+# Campos de política que o arquivo controla; ausente no arquivo = sem limite (None).
+POLICY_FIELDS = ("key_alias", "models", "max_budget", "budget_duration", "rpm_limit")
 # O próprio LiteLLM dá até 600 s para preparar o Prisma na primeira subida.
 STARTUP_TIMEOUT_S = 660
 
@@ -61,20 +66,32 @@ def wait_until_ready(proxy: subprocess.Popen) -> None:
     sys.exit(f"[bootstrap] litellm não ficou pronto em {STARTUP_TIMEOUT_S} s")
 
 
-def ensure_app_key() -> None:
-    key = os.environ["HELPDESK_APP_KEY"]
-    models = os.environ["HELPDESK_APP_MODELS"].split(",")
-    status, _ = request("GET", f"/key/info?key={key}")
+def ensure_key(spec: dict) -> None:
+    key = os.environ[spec["key_env"]]
+    desired = {field: spec.get(field) for field in POLICY_FIELDS}
+    status, body = request("GET", f"/key/info?key={key}")
     if status == 200:
-        status, body = request("POST", "/key/update", {"key": key, "models": models})
-        action = "atualizada"
+        current = body.get("info", {})
+        changed = {field: value for field, value in desired.items()
+                   if not same(field, current.get(field), value)}
+        if changed:
+            status, body = request("POST", "/key/update", {"key": key, **changed})
+            action = f"atualizada ({', '.join(changed)})"
+        else:
+            action = "já conforme"
     else:
         status, body = request("POST", "/key/generate",
-                               {"key": key, "key_alias": "helpdesk-app", "models": models})
+                               {"key": key, **{f: v for f, v in desired.items() if v is not None}})
         action = "criada"
     if status != 200:
-        raise RuntimeError(f"falha ao garantir a chave da aplicação: HTTP {status} {body}")
-    log(f"chave da aplicação {action}, restrita a {models}")
+        raise RuntimeError(f"falha ao garantir a chave {desired['key_alias']}: HTTP {status} {body}")
+    log(f"chave {desired['key_alias']} {action}: {desired}")
+
+
+def same(field: str, current, desired) -> bool:
+    if field == "models":
+        return sorted(current or []) == sorted(desired or [])
+    return current == desired
 
 
 def main() -> None:
@@ -90,8 +107,10 @@ def main() -> None:
     wait_until_ready(proxy)
     log("litellm pronto, banco conectado")
     try:
-        ensure_app_key()
-    except Exception as error:  # sem a chave o gateway não deve ficar saudável
+        with open(KEYS_FILE, encoding="utf-8") as file:
+            for spec in json.load(file):
+                ensure_key(spec)
+    except Exception as error:  # sem as chaves o gateway não deve ficar saudável
         log(str(error))
         proxy.terminate()
         proxy.wait()

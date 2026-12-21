@@ -1,0 +1,22 @@
+[
+  {
+    "key_env": "HELPDESK_APP_KEY",
+    "key_alias": "helpdesk-app",
+    "models": ["ticket-classifier", "order-extractor", "reply-writer", "topic-summarizer"],
+    "max_budget": 100.0,
+    "budget_duration": "30d",
+    "rpm_limit": 300
+  },
+  {
+    "key_env": "DEMO_BUDGET_KEY",
+    "key_alias": "demo-budget",
+    "models": ["ticket-classifier"],
+    "max_budget": 0.0001
+  },
+  {
+    "key_env": "DEMO_RPM_KEY",
+    "key_alias": "demo-rpm",
+    "models": ["ticket-classifier"],
+    "rpm_limit": 1
+  }
+]

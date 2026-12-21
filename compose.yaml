@@ -44,8 +44,10 @@ services:
       FAKE_ANTHROPIC_KEY: ${FAKE_ANTHROPIC_KEY}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
+      # Valores das chaves virtuais; capacidades, orçamento e limites em gateway/keys.json.
       HELPDESK_APP_KEY: ${HELPDESK_APP_KEY}
-      HELPDESK_APP_MODELS: ticket-classifier,reply-writer,topic-summarizer,order-extractor
+      DEMO_BUDGET_KEY: ${DEMO_BUDGET_KEY}
+      DEMO_RPM_KEY: ${DEMO_RPM_KEY}
       # Usa a tabela de preços embutida no pacote, sem buscá-la na internet.
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
