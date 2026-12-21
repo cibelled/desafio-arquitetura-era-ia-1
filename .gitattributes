@@ -1,0 +1,2 @@
+metrics/results/*.csv text eol=lf
+metrics/results/*.png binary
