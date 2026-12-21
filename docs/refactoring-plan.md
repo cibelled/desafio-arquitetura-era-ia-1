@@ -30,8 +30,8 @@ Leitura:
 ## 2. Arquitetura-alvo
 
 ```
-main.py  (ponto de composição: lê config, instancia adaptadores, injeta nas features, mapeia erros)
-  ├── config.py               leitura do ambiente (GATEWAY_URL, GATEWAY_KEY, timeouts, arquivo de tickets)
+main.py  (ponto de composição: lê o ambiente, instancia adaptadores, injeta nas features, mapeia erros)
+  │                           (versão inicial previa um config.py; removido pela revisão R1)
   ├── adapters/gateway.py     ÚNICO componente que fala com o gateway (SDK openai)
   ├── tickets.py              implementação de TicketSource (arquivo jsonl)
   └── classification / suggestion / extraction / report
@@ -96,7 +96,7 @@ A refatoração (tag `v2-decoupled`) está pronta quando **todos** valem:
 4. **Gateway**: `grep -rE "gpt-fake|claude-fake" app/` e `grep -rE "FAKE_OPENAI_KEY|FAKE_ANTHROPIC_KEY|sk-fake-openai|sk-ant-fake" app/` vazios. `docker compose config` sem chaves de provider no serviço `app`, e `docker compose exec app env` sem elas.
 5. Cada capacidade lógica aponta para um modelo `large`. O `mini` muda as saídas fixadas pela suíte (ver `docs/evidence/mini-vs-large.md`).
 
-Estado intermediário combinado: enquanto `llm.py` existir (features ainda não migradas), o serviço `app` ainda recebe as chaves dos providers. A remoção delas e a verificação do item 4 são critério de saída da migração completa, não do piloto. (Ver revisão R3: o `env_file` previsto aqui foi trocado por duas variáveis explícitas.)
+Estado intermediário combinado (encerrado na Etapa 4, commit `ba5df97`): enquanto `llm.py` existir (features ainda não migradas), o serviço `app` ainda recebe as chaves dos providers. A remoção delas e a verificação do item 4 são critério de saída da migração completa, não do piloto. (Ver revisão R3: o `env_file` previsto aqui foi trocado por duas variáveis explícitas.)
 
 ## 5. Piloto
 
@@ -169,6 +169,16 @@ Estado intermediário combinado: enquanto `llm.py` existir (features ainda não 
 - Com o gateway, o `.env` passou a conter `LITELLM_MASTER_KEY` e `POSTGRES_PASSWORD`. O `docker compose config` mostrou que o `env_file` levava a chave mestra do gateway e a senha do banco para dentro do `app`, que é pior que a v1.
 - Revisado: o `app` recebe por `environment` só `GATEWAY_URL`, `GATEWAY_KEY` e, temporariamente, `FAKE_OPENAI_KEY` e `FAKE_ANTHROPIC_KEY` (o que o `llm.py` ainda usa). As duas últimas saem junto com o `llm.py`.
 
+**R4. Erros na migração completa: nenhuma exceção nova em `ports`; o `422` do relatório sobe para a rota.** (Registrada na Etapa 4, antes de migrar o `report`.)
+
+- **Extração (`502`, `"Número de pedido em formato inválido"`)**: é o mesmo caso da classificação, o modelo respondeu fora do contrato da feature. Usa `ModelOutputError` com o `detail` da v1. Uma `InvalidOrderNumberError` seria uma exceção por caso de erro, o que a R2 veta.
+- **Relatório (`422`, `"A data inicial é posterior à data final"`)**: não é erro do modelo nem de nenhuma porta; é validação da entrada da requisição, da mesma natureza das validações do pydantic que já respondem `422` na mesma rota. Por isso a checagem saiu de `report.py` e foi para a rota em `main.py`, com `HTTPException(422)` e o mesmo `detail`, antes de qualquer leitura de tickets (mesma ordem da v1). `report.py` deixa de importar `fastapi`.
+- Alternativas rejeitadas:
+  - `InvalidPeriodError` em `ports`: exceção que não faz parte do contrato de nenhuma porta, só para atravessar a camada. Pela R2, também levaria A de `ports` a 2/4 = 0,5.
+  - `model_validator` em `PeriodInput`: o pydantic responderia `422` com `detail` em lista (`[{"type": "value_error", ...}]`), não a string exata da v1. Quebra o contrato (a suíte fixa o corpo).
+  - Handler genérico de `ValueError` → `422`: `json.JSONDecodeError` é subclasse de `ValueError`, então uma resposta malformada do modelo deixaria de ser `500` e viraria `422`. Muda comportamento.
+- Custo aceito: chamado fora da rota, `report.topics` com período invertido devolve relatório vazio em vez de erro. Hoje a rota é o único chamador.
+
 **Lista de estáveis por natureza (revisada)**: só `schemas`. `config` sai da lista de candidatos (R1); `ports` não deve precisar (R2); adaptador e features não podem.
 
 **Números esperados ao fim da migração (revisados)**:
@@ -179,9 +189,57 @@ Estado intermediário combinado: enquanto `llm.py` existir (features ainda não 
 - `schemas` em D 1, declarado.
 - `main` com I = 1. `config` e `llm` não existem.
 
-## 7. Handoff para o agente
+## 7. Migração completa (`v2-decoupled`)
 
-**Agente**: Claude Code (Claude Opus), operando no repositório com acesso a shell, Docker e git. Rascunho; será completado na refatoração em escala (Etapa 4).
+### Ordem de migração e o que cada passo mostrou
+
+Um componente por vez, com rebuild do `app` e a suíte inteira depois de cada passo (um commit por passo). Em todos os passos, `/admin/calls` da suíte mostrou as mesmas 12 chamadas ao provider (3 `classify`, 2 `suggest`, 4 `extract`, 3 `topics`, todas `openai gpt-fake-large` ou `anthropic claude-fake-large` como na v1), e `git diff v1-coupled -- tests/characterization/` ficou vazio.
+
+| # | Passo | Commit | Suíte | O que mostrou |
+|---|---|---|---|---|
+| 0 | Piloto: `classification` (Etapa 3) | `2e630f7` | 16/16 | Caminho inteiro validado; R1–R3. |
+| 1 | `suggestion` → `reply-writer` | `5f2dfeb` | 16/16 | A feature mais lenta (~16 s) e a de texto livre: saída byte a byte igual à v1 passando pela tradução Chat Completions → Anthropic do LiteLLM. O timeout de 25 s comporta a chamada. |
+| 2 | `extraction` → `order-extractor` | `b6f1e1b` | 16/16 | Segunda feature com `502`: `ModelOutputError` reaproveitada, sem exceção nova (R4). A v1 não mandava `max_tokens` à OpenAI; o adaptador manda `2000`, sem efeito na saída. |
+| 3 | `report` → `topic-summarizer`; `tickets` → `JsonlTicketSource(TicketSource)` | `acc63ab` | 16/16 | Lote (150) e caminho do arquivo injetados pelo `main`; os 169 tickets de 2026-08-03 continuam em 2 lotes sequenciais. Validação `start > end` subiu para a rota (R4). |
+| 4 | Remover `llm.py` e `config.py` (R1), SDK `anthropic` e as chaves dos providers do `app` | `ba5df97` | 16/16 | Só depois deste passo `config` e `llm` saem do grafo: os passos 1–3 não mexeram no Ca de `config`, como o piloto já tinha mostrado. |
+
+Verificações além da suíte, na versão final:
+
+- Erros comparados com a v1 direto no ASGI (modelo falso devolvendo saída fora do contrato), imagem da v1 contra a da v2: `502 application/json` com `content-length` e corpo idênticos para `/tickets/classification` (`"Classificação fora dos valores permitidos"`) e `/tickets/extraction` (`"Número de pedido em formato inválido"`). `422 {"detail":"A data inicial é posterior à data final"}` pela borda.
+- Uma chamada por feature pela borda: `/admin/calls` com exatamente 4 chamadas (`openai gpt-fake-large classify`, `anthropic claude-fake-large suggest`, `openai gpt-fake-large extract`, `anthropic claude-fake-large topics`), uma tentativa cada; spend log do gateway com `key_alias: helpdesk-app` e a capacidade de cada uma.
+
+### Medição v1 → v2
+
+`metrics/results/v2-decoupled.csv` e `.png` (`python metrics/measure.py app/helpdesk --name v2-decoupled`; rodado duas vezes, sem diff).
+
+| Componente | v1 Ca/Ce/I/A/D | v2 Ca/Ce/I/A/D | Previsão revisada (seção 6) | Zona de dor? |
+|---|---|---|---|---|
+| adapters.gateway | — | 1 / 1 / 0.5 / 0.0 / 0.5 | Ce 1, Ca 1, I 0,5 ✔ | não (fronteira: I = 0,5) |
+| classification | 1 / 3 / 0.75 / 0.0 / 0.25 | 1 / 2 / 0.67 / 0.0 / 0.33 | Ce 2, Ca 1 ✔ | não |
+| config | 6 / 0 / 0.0 / 0.0 / **1.0** | removido | não existe ✔ | — |
+| extraction | 1 / 3 / 0.75 / 0.0 / 0.25 | 1 / 2 / 0.67 / 0.0 / 0.33 | Ce 2, Ca 1 ✔ | não |
+| llm | 4 / 1 / 0.2 / 0.0 / **0.8** | removido | não existe ✔ | — |
+| main | 0 / 5 / 1.0 / 0.0 / 0.0 | 0 / 8 / 1.0 / 0.0 / 0.0 | I 1 ✔ | não |
+| ports | — | 7 / 0 / 0.0 / 0.67 / 0.33 | Ca 7, A 0,67 ✔ | não |
+| report | 1 / 4 / 0.8 / 0.0 / 0.2 | 1 / 2 / 0.67 / 0.0 / 0.33 | Ce 2, Ca 1 ✔ | não |
+| schemas | 5 / 0 / 0.0 / 0.0 / **1.0** | 5 / 0 / 0.0 / 0.0 / **1.0** | D 1, declarado ✔ | **sim (estável por natureza)** |
+| suggestion | 1 / 3 / 0.75 / 0.0 / 0.25 | 1 / 2 / 0.67 / 0.0 / 0.33 | Ce 2, Ca 1 ✔ | não |
+| tickets | 1 / 1 / 0.5 / 0.0 / 0.5 | 1 / 1 / 0.5 / 0.0 / 0.5 | Ce 1, Ca 1 ✔ | não (fronteira: I = 0,5) |
+
+Todos os números bateram com a previsão revisada. Leitura componente a componente:
+
+- **`config` e `llm`**: saíram da zona de dor por deixarem de existir, não por mudança de número. `llm` virou `adapters.gateway` (inversão de dependência); `config` se dissolveu no `main` (R1). Os nomes físicos de modelo e as chaves dos providers saíram de `app/` e vivem só em `gateway/config.yaml` e no serviço `gateway`, que era o problema real por trás dos dois D altos (dor 4).
+- **Features (`classification`, `suggestion`, `extraction`, `report`)**: todas com Ce 2 (`ports` e `schemas`) e Ca 1 (`main`). O D subiu de 0,25/0,2 para 0,33, como no piloto: elas perderam dependências concretas e voláteis, e a fórmula lê isso como se afastar da Main Sequence. O critério que importa para elas (fora da zona, dependendo só de abstrações e do contrato HTTP) está atendido. `report` foi a que mais caiu em Ce (4 → 2): não conhece mais o arquivo de tickets, o tamanho do lote nem o FastAPI.
+- **`ports`**: o componente mais estável (Ca 7, I 0) e o único abstrato (2 Protocols, 1 exceção, A 0,67). Está onde a Main Sequence pede para um componente estável: abstrato. A margem até a zona é uma exceção a mais (R2).
+- **`adapters.gateway`** e **`tickets`**: implementações concretas, I 0,5, na fronteira. O Ca 1 é só o `main`, como deve ser para um adaptador; o Ce 1 é a porta que declaram implementar (seção 2). Ficam fora da zona por causa dessa declaração, decidida antes da medição.
+- **`main`**: Ce 5 → 8, I 1, D 0. É o ponto de composição: conhece todas as implementações e lê o ambiente, e é o lugar certo para concentrar o que é volátil.
+- **Quem ainda está na zona de dor: `schemas`** (Ca 5, Ce 0, A 0, D 1). É o único componente na lista de estáveis por natureza: são os tipos de valor do contrato HTTP das quatro features, fixados pela suíte de caracterização. Ele é concreto e muito usado porque é um contrato, e só muda se o contrato externo mudar, o que exigiria mudar a suíte também. Transformá-lo em Protocols para subir o A seria desenhar código em função da fórmula.
+
+## 8. Handoff para o agente
+
+**Agente**: Claude Code (Claude Opus), operando no repositório com acesso a shell, Docker e git.
+
+### Etapa 3: plano, gateway e piloto
 
 **O que o agente recebeu nesta etapa** (resumo do prompt):
 
@@ -206,3 +264,33 @@ Estado intermediário combinado: enquanto `llm.py` existir (features ainda não 
 | Verificação do `502` com `fastapi.testclient` | Não rodou: a imagem do `app` não tem `httpx` (o openai 3.19 não depende dele) | Chamada direta ao ASGI, na v1 e no piloto |
 
 Nada foi rejeitado pela métrica nesta etapa: os números do piloto bateram com o que o grafo de imports previa. O que a métrica fez foi mostrar onde a previsão era frágil (fronteiras de `ports` e do adaptador) e onde o plano estava errado (`config`).
+
+### Etapa 4: refatoração em escala (`v2-decoupled`)
+
+**O que o agente recebeu nesta etapa** (resumo do prompt):
+
+- Seguir este plano, incluindo R1–R3. Migrar `suggestion`, `extraction` e `report` para o `LanguageModel` injetado com suas capacidades lógicas, um componente por vez, com a suíte inteira depois de cada um; se algo falhar, consertar o código, nunca o teste.
+- `tickets.py` vira implementação de `TicketSource` (Protocol em `ports`); `report` depende só da porta; lote e caminho do arquivo injetados pelo `main`.
+- Manter os corpos de erro exatos da v1 (`502` na classificação e na extração, `422` no relatório) e decidir pela R2 se precisa de exceção nova, registrando a decisão.
+- Remover `llm.py` e `config.py` (R1), o SDK `anthropic` se não usado, e as chaves dos providers do serviço `app`.
+- Comportamento externo idêntico: mesmas rotas, tudo síncrono, mesmos status e corpos; nada de streaming, assíncrono, paralelismo, retries ou fallback (Etapas 5 e 6). Cada capacidade num modelo `large`.
+- Checklist de saída obrigatório (greps em `app/`, `docker compose config` e `exec app env` sem chaves, subida do zero, suíte 2x, uma chamada por feature com uma tentativa em `/admin/calls` e capacidade/chave no spend log, testes da métrica), medição `v2-decoupled` versionada e comparada com a seção 6, e a tag `v2-decoupled` só depois do checklist passar.
+
+**Como suíte e métrica decidiram aceitar ou rejeitar**:
+
+- **Suíte** (juiz de comportamento): rodada pela borda contra o compose reconstruído depois de cada passo da migração. Aceite: 16 de 16 com `git diff v1-coupled -- tests/characterization/` vazio. Na saída, 2 execuções seguidas a partir de uma subida do zero. Complementada por `/admin/calls` (provider, modelo, task e número de tentativas iguais à v1) e pela comparação ASGI dos corpos de erro contra a imagem da v1, porque a suíte não força o modelo a responder fora do contrato.
+- **Métrica** (juiz estrutural): comparada com a previsão revisada da seção 6, escrita antes da migração. Aceite: nenhum componente na zona de dor fora da lista de estáveis por natureza (só `schemas`), features e adaptador fora da zona, e qualquer divergência da previsão explicada antes de aceitar. Não houve divergência.
+- **Greps e inspeção do compose** (juiz de isolamento): itens a–d do checklist, que verificam o que a métrica não vê (strings de modelos e chaves).
+
+**O que foi rejeitado nesta etapa, e por quê**:
+
+Nenhum passo da migração foi rejeitado pela suíte ou pela métrica: os quatro passos passaram de primeira (16/16) e a medição bateu com a previsão em todos os componentes. O que foi rejeitado foram alternativas de desenho para os erros, descartadas antes de codar (R4):
+
+| Alternativa | Rejeitada por | Ficou |
+|---|---|---|
+| `InvalidPeriodError` em `ports` para o `422` do relatório | R2: exceção fora do contrato de qualquer porta, criada só para atravessar a camada | Validação na rota (`main`), `HTTPException(422)` com o mesmo `detail` |
+| `model_validator` em `PeriodInput` | Suíte: o pydantic responde `detail` em lista, não a string exata da v1 | Idem |
+| Handler de `ValueError` → `422` | Mudaria comportamento: `JSONDecodeError` é `ValueError`, e resposta malformada do modelo deixaria de ser `500` | Idem |
+| Exceção própria para número de pedido inválido | R2: mesmo caso de `ModelOutputError` (saída fora do contrato), com `detail` próprio | `ModelOutputError("Número de pedido em formato inválido")` |
+
+Observação do checklist: o filtro de `docker compose exec app env` por `KEY` também mostra `GPG_KEY`, que é da imagem base `python:3.12-slim` (verificação de assinatura do CPython), não uma credencial de provider.
