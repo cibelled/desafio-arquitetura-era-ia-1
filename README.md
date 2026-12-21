@@ -191,3 +191,11 @@ pip install -r tests/requirements.txt && pytest tests/characterization -q
 ```
 
 Para apontar para outra URL: `BASE_URL=http://host:porta pytest tests/characterization -q` (padrão `http://localhost:8000`). Se o provider ficou em algum modo de falha, rode `curl -s -X POST localhost:8090/admin/reset` antes.
+
+Testes de resiliência e governança do gateway (com o compose no ar; provocam falhas no provider simulado e conferem `/admin/calls`, com reset no início e no fim de cada teste; levam ~75 s, ou até ~1 min a mais se a janela do limite de 1 req/min da chave de demonstração ainda estiver ocupada por uma execução anterior):
+
+```bash
+pip install -r tests/requirements.txt && pytest tests/gateway -q
+```
+
+Endereços e chaves por variável de ambiente, com os padrões do `.env.example`: `BASE_URL`, `PROVIDER_URL` (`http://localhost:8090`), `GATEWAY_URL` (`http://localhost:4000`), `LITELLM_MASTER_KEY`, `HELPDESK_APP_KEY`, `DEMO_BUDGET_KEY`, `DEMO_RPM_KEY`. Políticas de retry, fallback, timeouts e chaves, e as provas manuais: [docs/evidence/resilience.md](docs/evidence/resilience.md).
