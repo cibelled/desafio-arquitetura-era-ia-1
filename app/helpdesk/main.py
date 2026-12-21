@@ -1,10 +1,25 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
-from . import classification, extraction, report, suggestion
+from . import classification, config, extraction, report, suggestion
+from .adapters.gateway import GatewayLanguageModel
+from .ports import ModelOutputError
 from .schemas import (Classification, OrderData, PeriodInput, ReplySuggestion, TicketInput,
                       TopicsReport)
 
 app = FastAPI(title="Helpdesk")
+
+language_model = GatewayLanguageModel(
+    base_url=config.GATEWAY_URL,
+    api_key=config.GATEWAY_KEY,
+    timeout_s=config.GATEWAY_TIMEOUT_S,
+    max_output_tokens=config.MAX_OUTPUT_TOKENS,
+)
+
+
+@app.exception_handler(ModelOutputError)
+def model_output_error(request: Request, error: ModelOutputError) -> JSONResponse:
+    return JSONResponse(status_code=502, content={"detail": error.detail})
 
 
 @app.get("/health")
@@ -14,7 +29,7 @@ def health():
 
 @app.post("/tickets/classification")
 def classify_ticket(ticket: TicketInput) -> Classification:
-    return classification.classify(ticket)
+    return classification.classify(ticket, language_model)
 
 
 @app.post("/tickets/reply-suggestion")
