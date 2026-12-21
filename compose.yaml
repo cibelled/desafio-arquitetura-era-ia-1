@@ -20,10 +20,6 @@ services:
     environment:
       GATEWAY_URL: http://gateway:4000
       GATEWAY_KEY: ${HELPDESK_APP_KEY}
-      # Temporário: enquanto llm.py existir (features ainda não migradas para o gateway),
-      # o app ainda precisa das chaves dos providers. Saem no fim da migração (Etapa 4).
-      FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY}
-      FAKE_ANTHROPIC_KEY: ${FAKE_ANTHROPIC_KEY}
     volumes:
       - ./data:/data:ro
     healthcheck:
