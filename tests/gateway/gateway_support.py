@@ -1,6 +1,7 @@
 """Endereços, chaves e acesso ao provider simulado, compartilhados pelos testes do gateway."""
 
 import os
+import time
 from datetime import datetime
 
 import httpx
@@ -30,6 +31,26 @@ class Provider:
         """Chamadas recebidas pelo provider, da mais antiga para a mais recente."""
         calls = self._client.get("/admin/calls", params={"last": 500}).json()
         return list(reversed(calls))
+
+
+def call_feature(edge: httpx.Client, route: str, body: dict) -> httpx.Response:
+    """Chama a feature pela borda e devolve a resposta final.
+
+    F3 é assíncrona: faz o polling do status e devolve o GET do resultado (200) ou o
+    status com a tarefa em failed. F2 é SSE: a resposta vem com o stream inteiro lido.
+    """
+    response = edge.post(route, json=body)
+    if route != "/reports/topics" or response.status_code != 202:
+        return response
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        status = edge.get(response.headers["location"])
+        if status.status_code == 303:
+            return edge.get(status.headers["location"])
+        if status.json()["state"] == "failed":
+            return status
+        time.sleep(0.5)
+    raise AssertionError("relatório não terminou em 120 s")
 
 
 def gap_s(first: dict, second: dict) -> float:

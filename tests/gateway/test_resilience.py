@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from gateway_support import APP_KEY, gap_s
+from gateway_support import APP_KEY, call_feature, gap_s
 
 OPENAI_LARGE = ("openai", "gpt-fake-large")
 ANTHROPIC_LARGE = ("anthropic", "claude-fake-large")
@@ -36,7 +36,7 @@ def test_primario_em_500_cai_no_fallback_tecnico(feature, edge, provider, ticket
     route, task, primary, fallback = FEATURES[feature]
     provider.fail(primary[0], "error_500", primary[1])
 
-    response = edge.post(route, json=body_for(route, ticket_input))
+    response = call_feature(edge, route, body_for(route, ticket_input))
 
     assert response.status_code == 200
     calls = provider.calls()
@@ -52,7 +52,7 @@ def test_dois_large_fora_usa_o_mini_e_a_extracao_falha_explicitamente(edge, prov
 
     for feature in ("F1", "F2", "F3"):
         route, task, _, _ = FEATURES[feature]
-        response = edge.post(route, json=body_for(route, ticket_input))
+        response = call_feature(edge, route, body_for(route, ticket_input))
         assert response.status_code == 200, feature
         served = [c for c in provider.calls() if c["task"] == task and c["status"] == 200]
         assert [destination(c) for c in served] == [OPENAI_MINI], feature
@@ -92,7 +92,8 @@ def test_429_no_primario_respeita_retry_after_antes_do_fallback(edge, provider, 
     assert gap_s(calls[0], calls[1]) >= 2.0  # Retry-After: 2 do provider
 
 
-@pytest.mark.parametrize("route", ["/tickets/classification", "/tickets/extraction"])
+# A F2 também: sem nenhum trecho gerado, o SSE nem abre e o erro é o mesmo JSON.
+@pytest.mark.parametrize("route", ["/tickets/classification", "/tickets/extraction", "/tickets/reply-suggestion"])
 def test_dois_providers_fora_dao_erro_explicito_rapido(route, edge, provider, ticket_input):
     provider.fail("openai", "error_500")
     provider.fail("anthropic", "error_500")

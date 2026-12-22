@@ -1,15 +1,41 @@
-"""F3 Relatório de temas: POST /reports/topics.
+"""F3 Relatório de temas: Asynchronous Request-Reply desde a Etapa 6.
 
-Usa períodos de um único dia: o mês inteiro (2026-08-01 a 2026-08-31) leva ~5,5 min
-na v1 e termina em 504 da borda aos 30 s, então não dá para caracterizá-lo pela borda.
+POST /reports/topics responde 202 com Location (status) e Retry-After; o status
+responde 303 para o resultado quando a tarefa termina; o resultado tem o mesmo corpo
+que a v1 devolvia de forma síncrona. Os corpos esperados são os da v1-coupled.
+Usa períodos de um único dia; o mês inteiro fica em tests/flows/.
 """
 
+import time
+
 ROUTE = "/reports/topics"
+POLL_TIMEOUT_S = 120
+
+
+def run_report(client, period: dict):
+    accepted = client.post(ROUTE, json=period)
+    assert accepted.status_code == 202
+    job_id = accepted.json()["id"]
+    assert accepted.headers["location"] == f"/reports/topics/status/{job_id}"
+    assert accepted.headers["retry-after"] == "5"
+
+    deadline = time.monotonic() + POLL_TIMEOUT_S
+    while True:
+        status = client.get(accepted.headers["location"])
+        if status.status_code == 303:
+            break
+        assert status.status_code == 200
+        assert status.json()["state"] in ("pending", "running")
+        assert time.monotonic() < deadline
+        time.sleep(0.5)
+
+    assert status.headers["location"] == f"/reports/topics/{job_id}"
+    return client.get(status.headers["location"])
 
 
 def test_relatorio_de_um_dia_em_um_lote(client):
     # 137 tickets: cabe num único lote de 150.
-    response = client.post(ROUTE, json={"start": "2026-08-01", "end": "2026-08-01"})
+    response = run_report(client, {"start": "2026-08-01", "end": "2026-08-01"})
 
     assert response.status_code == 200
     assert response.json() == {
@@ -38,7 +64,7 @@ def test_relatorio_de_um_dia_em_um_lote(client):
 
 def test_relatorio_de_um_dia_em_dois_lotes(client):
     # 169 tickets: dois lotes (150 + 19), fixa a soma das contagens e o corte em 3 exemplos.
-    response = client.post(ROUTE, json={"start": "2026-08-03", "end": "2026-08-03"})
+    response = run_report(client, {"start": "2026-08-03", "end": "2026-08-03"})
 
     assert response.status_code == 200
     assert response.json() == {
