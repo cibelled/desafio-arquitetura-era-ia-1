@@ -1,3 +1,4 @@
+from collections.abc import Generator
 from datetime import date
 from typing import Protocol
 
@@ -6,6 +7,15 @@ class LanguageModel(Protocol):
     """Completa uma tarefa numa capacidade lógica; quem escolhe o modelo físico é o gateway."""
 
     def complete(self, capability: str, task: str, content: str) -> str: ...
+
+    def stream(self, capability: str, task: str, content: str) -> Generator[str, None, None]:
+        """Trechos do texto à medida que são gerados.
+
+        ModelUnavailableError antes do primeiro trecho: nenhum destino respondeu.
+        Depois dele: a geração foi interrompida no meio.
+        Quem parar de consumir no meio chama close(): a geração para e deixa de custar.
+        """
+        ...
 
 
 class TicketSource(Protocol):

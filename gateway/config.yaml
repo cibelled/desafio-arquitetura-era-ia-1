@@ -58,13 +58,15 @@ model_list:
   - model_name: order-extractor-fallback
     litellm_params: {<<: *claude-large, timeout: 2.0}
 
-  # F2 sugestão: ~16 s no large (saída longa, sem streaming até a Etapa 6), ~2,4 s no mini.
+  # F2 sugestão, em streaming: primeiro token em ~0,8 s no large e ~0,3 s no mini.
+  # stream_timeout vale até o primeiro byte e entre dois trechos (não para a geração
+  # inteira, ~16 s); timeout só valeria para uma chamada sem streaming, que a app não faz.
   - model_name: reply-writer
-    litellm_params: {<<: *claude-large, timeout: 20}
+    litellm_params: {<<: *claude-large, stream_timeout: 3, timeout: 20}
   - model_name: reply-writer-fallback
-    litellm_params: {<<: *gpt-large, timeout: 20}
+    litellm_params: {<<: *gpt-large, stream_timeout: 3, timeout: 20}
   - model_name: reply-writer-weak
-    litellm_params: {<<: *gpt-mini, timeout: 5}
+    litellm_params: {<<: *gpt-mini, stream_timeout: 2, timeout: 5}
 
   # F3 relatório: ~10 s por lote de 150 tickets no large, ~3 s no mini.
   - model_name: topic-summarizer
