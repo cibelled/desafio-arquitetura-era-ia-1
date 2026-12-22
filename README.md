@@ -184,18 +184,23 @@ docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
 
-Testes de caracterização (pela borda, com o compose no ar e o provider em modo normal; levam ~70 s porque F2 e F3 são lentas na v1):
+Todas as suítes rodam contra o compose no ar (as de produto, pela borda):
 
 ```bash
-pip install -r tests/requirements.txt && pytest tests/characterization -q
+pip install -r tests/requirements.txt
+pytest tests/characterization -q   # contrato das 4 features: F1/F4 síncronas, F2 em SSE, F3 assíncrona (~65 s)
+pytest tests/flows -q              # requisitos de experiência: tempos, SSE, 202/303, failed em <= 60 s (~70 s)
+pytest tests/gateway -q            # resiliência e governança do gateway (~80 s)
+
+pip install -r metrics/requirements.txt
+pytest metrics/tests -q            # script da métrica (não precisa do compose)
 ```
 
-Para apontar para outra URL: `BASE_URL=http://host:porta pytest tests/characterization -q` (padrão `http://localhost:8000`). Se o provider ficou em algum modo de falha, rode `curl -s -X POST localhost:8090/admin/reset` antes.
+- `tests/flows` e `tests/gateway` provocam falhas no provider simulado e conferem `/admin/calls`, com reset do provider no início e no fim de cada teste. Rode uma suíte por vez: elas dividem o mesmo provider.
+- `tests/characterization` precisa do provider em modo normal; se ele ficou em algum modo de falha, rode `curl -s -X POST localhost:8090/admin/reset` antes.
+- `tests/gateway` pode levar até ~1 min a mais se a janela do limite de 1 req/min da chave de demonstração ainda estiver ocupada por uma execução anterior.
+- Endereços e chaves por variável de ambiente, com os padrões do `.env.example`: `BASE_URL` (`http://localhost:8000`), `PROVIDER_URL` (`http://localhost:8090`), `GATEWAY_URL` (`http://localhost:4000`), `LITELLM_MASTER_KEY`, `HELPDESK_APP_KEY`, `DEMO_BUDGET_KEY`, `DEMO_RPM_KEY`.
 
-Testes de resiliência e governança do gateway (com o compose no ar; provocam falhas no provider simulado e conferem `/admin/calls`, com reset no início e no fim de cada teste; levam ~75 s, ou até ~1 min a mais se a janela do limite de 1 req/min da chave de demonstração ainda estiver ocupada por uma execução anterior):
+Medição de acoplamento: `python metrics/measure.py app/helpdesk --name <nome>` (resultados em `metrics/results/`).
 
-```bash
-pip install -r tests/requirements.txt && pytest tests/gateway -q
-```
-
-Endereços e chaves por variável de ambiente, com os padrões do `.env.example`: `BASE_URL`, `PROVIDER_URL` (`http://localhost:8090`), `GATEWAY_URL` (`http://localhost:4000`), `LITELLM_MASTER_KEY`, `HELPDESK_APP_KEY`, `DEMO_BUDGET_KEY`, `DEMO_RPM_KEY`. Políticas de retry, fallback, timeouts e chaves, e as provas manuais: [docs/evidence/resilience.md](docs/evidence/resilience.md).
+Provas manuais com comandos e saídas: resiliência e governança em [docs/evidence/resilience.md](docs/evidence/resilience.md); fluxos de chamada (SSE, assíncrono) em [docs/evidence/flows.md](docs/evidence/flows.md), reproduzíveis com `bash docs/evidence/flows.sh <caso>`.

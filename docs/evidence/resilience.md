@@ -10,8 +10,10 @@ Toda afirmação abaixo está provada em `GET localhost:8090/admin/calls`, sempr
 |---|---|---|---|---|---|---|
 | `ticket-classifier` (F1) | `openai/gpt-fake-large` | `anthropic/claude-fake-large` | `openai/gpt-fake-mini` | 2,0 s / 2,0 s / 1,2 s | 2 / 1 / 1 | 14 s |
 | `order-extractor` (F4) | `openai/gpt-fake-large` | `anthropic/claude-fake-large` | **nenhum** (falha explícita) | 2,0 s / 2,0 s / — | 2 / 1 / — | 14 s |
-| `reply-writer` (F2) | `anthropic/claude-fake-large` | `openai/gpt-fake-large` | `openai/gpt-fake-mini` | 20 s / 20 s / 5 s | 2 / 1 / 1 | 27 s |
-| `topic-summarizer` (F3) | `anthropic/claude-fake-large` | `openai/gpt-fake-large` | `openai/gpt-fake-mini` | 14 s / 14 s / 5 s | 2 / 1 / 1 | 27 s (por lote) |
+| `reply-writer` (F2) | `anthropic/claude-fake-large` | `openai/gpt-fake-large` | `openai/gpt-fake-mini` | streaming: 3 s / 3 s / 2 s até o 1º byte e entre trechos (Etapa 6; antes 20 / 20 / 5 s) | 2 / 1 / 1 | 20 s por leitura (Etapa 6; antes 27 s) |
+| `topic-summarizer` (F3) | `anthropic/claude-fake-large` | `openai/gpt-fake-large` | `openai/gpt-fake-mini` | 14 s / 14 s / 5 s | 2 / 1 / 1 | 60 s por lote, em segundo plano (Etapa 6; antes 27 s) |
+
+As linhas de F2 e F3 mudaram na Etapa 6 (seção 7). As seções 2 a 6 registram a Etapa 5, quando as duas ainda eram síncronas.
 
 - **Modelo**: cada destino é um grupo próprio no `model_list` (`<capacidade>`, `<capacidade>-fallback`, `<capacidade>-weak`), ligados por `router_settings.fallbacks`. Assim cada destino tem seu timeout e seu preço. Os nomes físicos só existem em `gateway/config.yaml`.
 - **Modelo fraco = `gpt-fake-mini` nas três capacidades que admitem degradação**: os dois mini dão a mesma saída em `classify`, `suggest` e `topics` (`docs/evidence/mini-vs-large.md`), e o `gpt-fake-mini` é o mais barato (US$ 0,15 / 0,60 por 1M tokens, contra 0,80 / 4,00 do `claude-fake-mini`). Ele só é chamado quando os dois `large` já falharam.
@@ -374,3 +376,20 @@ HTTP 429 em 0.018233s
 2ª e 3ª no mesmo minuto recusadas com `429` (`Retry-After: 60`); `/admin/calls` continua com 1 chamada. Se a 1ª já vier `429`, a janela de um minuto ainda está ocupada por uma execução anterior: espere ~60 s.
 
 **7c. Atraso do gasto**: depois de zerar o gasto e esperar 15 s para escritas pendentes, uma chamada; a recusa da seguinte é imediata, mas `/key/info` mostrou `spend=0.000165` só após **11,7 s** e `/spend/logs` após **12,0 s** (L4).
+
+## 7. Etapa 6: o que mudou com streaming (F2) e assíncrono (F3)
+
+**F2 (`reply-writer`) em streaming.** A app pede `stream=True` ao gateway. O LiteLLM usa `stream_timeout` (no lugar de `timeout`) para chamadas em streaming, e ele vale até o primeiro byte e entre dois trechos, não para a geração inteira. Com o primeiro token em ~0,8 s no large e ~0,3 s no mini, ficou `stream_timeout` 3 s / 3 s / 2 s (primário / fallback / fraco). O `timeout` de 20 / 20 / 5 s continua no config só para uma chamada sem streaming, que a app não faz mais.
+
+| | Pior caso até o 1º trecho | Timeout da app (por leitura) | Cabe na borda? |
+|---|---|---|---|
+| F2 | 2 × 3 + 2 × 2,75 + 3 + 2 = **16,5 s** | 20 s | sim: a borda só conta o tempo sem bytes (30 s), e depois do 1º trecho chega um a cada ~25 ms |
+
+- **L3 resolvida no caminho de streaming.** Com o primário em `timeout`, o fallback técnico começa aos 3 s e o primeiro trecho chega à borda em 3,94 s; o texto completo, em 19,85 s (`docs/evidence/flows.md`). Na Etapa 5 a app respondia `503` aos 27 s e o fallback terminava para ninguém.
+- **Desistência do cliente propaga até o provider.** O monitor de desconexão do LiteLLM (que só existe em streaming) cancela a chamada ao provider quando a app fecha a conexão: cliente desistindo aos 4 s, chamada ao provider encerrada em 4,0 s (`flows.md`, "Cliente desiste no meio"). Para isso a app precisou fechar o stream explicitamente quando a borda desconecta (primeira versão rejeitada lá).
+- **Mid-stream fallback.** O router do LiteLLM v1.102.1 só faz fallback de um stream se o erro vier antes de qualquer conteúdo gerado; depois disso relança o erro (`router.py`, `stream_with_fallbacks`). Sem emenda de dois modelos no mesmo texto: com `midstream_error` no primário há uma única chamada em `/admin/calls` e o cliente recebe `event: error`. Nada a desligar; registrado como decisão em `flows.md`.
+- **Falha antes do primeiro trecho continua igual a F1/F4.** O LiteLLM segura o primeiro trecho antes de responder, então o esgotamento de primário, fallback e fraco chega à app como status HTTP; a app responde `503` JSON sem abrir o SSE (`flows.md`, "Os dois providers em 500").
+
+**F3 (`topic-summarizer`) em segundo plano.** Os lotes não passam mais pela borda: a app aceita o pedido com `202` e processa os lotes numa thread própria. O timeout do cliente por lote passou de 27 s para **60 s**, acima do pior caso do gateway para a capacidade (2 × 14 + 2 × 2,75 + 14 + 5 = **52,5 s**, seção 2). A app nunca desiste de um lote que o gateway ainda pode resolver. Os timeouts do gateway para o `topic-summarizer` não mudaram.
+
+**Chave da aplicação.** Os 10 lotes simultâneos do relatório (`MAX_PARALLEL_BATCHES` em `app/helpdesk/main.py`) dão ~60 req/min, dentro do `rpm_limit` de 300 dimensionado na seção 5. Medido: 34 chamadas `topics` no mês, pico de 10 simultâneas, pronto em ~41 s, sem nenhum `429` da chave.

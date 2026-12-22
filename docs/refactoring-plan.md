@@ -300,3 +300,38 @@ Nenhum passo da migração foi rejeitado pela suíte ou pela métrica: os quatro
 | Exceção própria para número de pedido inválido | R2: mesmo caso de `ModelOutputError` (saída fora do contrato), com `detail` próprio | `ModelOutputError("Número de pedido em formato inválido")` |
 
 Observação do checklist: o filtro de `docker compose exec app env` por `KEY` também mostra `GPG_KEY`, que é da imagem base `python:3.12-slim` (verificação de assinatura do CPython), não uma credencial de provider.
+
+## 9. Etapa 6: modos de execução e medição da `main`
+
+### Onde moram as peças novas
+
+- **`ports.LanguageModel.stream(capability, task, content) -> Generator[str, None, None]`**: segundo método da porta. Motivo estrutural: a F2 precisa consumir o texto aos poucos, e só o adaptador conhece o SDK. O tipo é `Generator`, e não só `Iterator`, porque o contrato inclui `close()`: quem parar de consumir no meio fecha o stream e a geração para (`docs/evidence/flows.md`, "Cliente desiste no meio"). Nenhuma exceção nova: falha antes do primeiro trecho e interrupção no meio são `ModelUnavailableError` (R5). `ports` continua com 2 Protocols e 2 exceções.
+- **`suggestion`**: devolve os trechos da porta. O formato SSE (`data:`, `event: end`, `event: error`) é contrato HTTP e fica na rota, em `main`, como o mapeamento de erros para status.
+- **`report`**: deixa de orquestrar e fica só com o domínio do relatório: `split` (seleção e lotes), `summarize` (um lote no modelo) e `merge` (junção na ordem dos lotes). Não sabe de threads, prazos nem estados.
+- **`report_jobs` (novo)**: ciclo de vida das tarefas do relatório assíncrono. Cria a tarefa, roda os lotes num pool limitado, guarda progresso e resultado em memória, cancela na primeira falha definitiva e aplica o prazo (watchdog). Importa `report`, `ports` e `schemas` porque usa os três: as funções de domínio, a porta do modelo e das fontes de tickets mais o erro que vira motivo de falha, e os tipos do período e do resultado. Só o `main` o importa.
+
+### Medição v2 → main
+
+`metrics/results/main.csv` e `.png` (`python metrics/measure.py app/helpdesk --name main`):
+
+| Componente | v2-decoupled Ca/Ce/I/A/D | main Ca/Ce/I/A/D | Zona de dor? |
+|---|---|---|---|
+| adapters.gateway | 1 / 1 / 0.5 / 0.0 / 0.5 | igual | não (fronteira: I = 0,5) |
+| classification | 1 / 2 / 0.67 / 0.0 / 0.33 | igual | não |
+| extraction | 1 / 2 / 0.67 / 0.0 / 0.33 | igual | não |
+| main | 0 / 8 / 1.0 / 0.0 / 0.0 | 0 / **9** / 1.0 / 0.0 / 0.0 | não |
+| ports | 7 / 0 / 0.0 / **0.67** / 0.33 | **8** / 0 / 0.0 / **0.5** / 0.5 | não (fronteira: A = 0,5) |
+| report | 1 / 2 / 0.67 / 0.0 / 0.33 | **2** / 2 / **0.5** / 0.0 / **0.5** | não (fronteira: I = 0,5) |
+| report_jobs | — | 1 / 3 / 0.75 / 0.0 / 0.25 | não |
+| schemas | 5 / 0 / 0.0 / 0.0 / 1.0 | **6** / 0 / 0.0 / 0.0 / 1.0 | **sim (estável por natureza, declarado)** |
+| suggestion | 1 / 2 / 0.67 / 0.0 / 0.33 | igual | não |
+| tickets | 1 / 1 / 0.5 / 0.0 / 0.5 | igual | não (fronteira: I = 0,5) |
+
+Leitura:
+
+- **Zona de dor: só `schemas`**, o caso declarado desde a seção 6. Ganhou um dependente (`report_jobs`, que guarda `TopicsReport` e recebe `PeriodInput`) e perdeu um tipo (`ReplySuggestion`, que deixou de existir com o SSE). Continua sendo o contrato HTTP, fixado pela suíte.
+- **`report_jobs`** nasce longe da zona: I = 0,75 (depende de três componentes, só o `main` depende dele), D = 0,25. É o componente que mais vai mudar (paralelismo, prazos, um dia fila ou persistência), e está onde componentes voláteis devem estar: instável e concreto. Não entra na lista de estáveis por natureza e não precisaria entrar.
+- **`report`** foi para a fronteira (I de 0,67 para 0,5). Motivo: agora tem dois dependentes, `main` (que lê a capacidade para o timeout do cliente) e `report_jobs`, e as mesmas duas dependências. A queda é a separação domínio × orquestração aparecendo no número, não um problema. Fica fora da zona porque I não é < 0,5.
+- **`ports`** está em A = 0,5 desde a R5 (Etapa 5); o método `stream` não muda o número (A conta classes, não métodos), e o Ca subiu para 8 com `report_jobs`. A R5 continua valendo: uma terceira exceção a poria na zona.
+- **Adaptador do gateway único, importado só pelo `main`**: conferido (`grep -rn "adapters" app/helpdesk` só encontra `main.py`).
+- Nenhuma mudança desta etapa foi feita por causa da fórmula, e nenhuma precisou ser corrigida depois da medição: os números são os que o grafo de imports das peças acima implica.
